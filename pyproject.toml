@@ -31,6 +31,7 @@ store_crypto = "barbican.plugin.store_crypto:StoreCryptoAdapterPlugin"
 dogtag_crypto = "barbican.plugin.dogtag:DogtagKRAPlugin"
 kmip_plugin = "barbican.plugin.kmip_secret_store:KMIPSecretStore"
 vault_plugin = "barbican.plugin.vault_secret_store:VaultSecretStore"
+k8s_plugin = "barbican.plugin.k8s_secret_store:K8sSecretStore"
 
 [project.entry-points."barbican.crypto.plugin"]
 p11_crypto = "barbican.plugin.crypto.p11_crypto:P11CryptoPlugin"
@@ -48,6 +49,7 @@ test_crypto = "barbican.tests.crypto.test_plugin:TestCryptoPlugin"
 "barbican.plugin.crypto.p11" = "barbican.plugin.crypto.p11_crypto:list_opts"
 "barbican.plugin.secret_store.kmip" = "barbican.plugin.kmip_secret_store:list_opts"
 "barbican.plugin.secret_store.vault" = "barbican.plugin.vault_secret_store:list_opts"
+"barbican.plugin.secret_store.k8s" = "barbican.plugin.k8s_secret_store:list_opts"
 
 [project.entry-points."oslo.config.opts.defaults"]
 "barbican.common.config" = "barbican.common.config:set_lib_defaults"
@@ -64,6 +66,9 @@ dogtag = [
 ]
 kmip = [
     "pykmip>=0.7.0", # Apache-2.0
+]
+k8s = [
+    "kubernetes>=28.1.0", # Apache-2.0
 ]
 
 [project.scripts]
