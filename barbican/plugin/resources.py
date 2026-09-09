@@ -15,9 +15,16 @@ from barbican.common import exception
 from barbican.common import utils
 from barbican.model import models
 from barbican.model import repositories as repos
+from barbican.plugin.crypto import base as crypto_base
+from barbican.plugin.crypto import manager as crypto_mgr
 from barbican.plugin.interface import secret_store
 from barbican.plugin import store_crypto
 from barbican.plugin.util import translations as tr
+
+LOG = utils.getLogger(__name__)
+
+# Metadata keys that identify the plugin, not the stored object.
+_PLUGIN_META_KEYS = ('plugin_name', 'content_type')
 
 
 def _get_transport_key_model(key_spec, transport_key_needed, project_id):
@@ -270,16 +277,216 @@ def delete_secret(secret_model, project_id):
                                     external_project_id=project_id)
 
 
+def resolve_secret_store_for_secret(secret_model):
+    """Return the SecretStores row currently holding this secret, if any.
+
+    Matches plugin identity the same way retrieve does, then maps that
+    onto the unique Newton ``secret_stores`` row.
+
+    Returns None when multiple backends are disabled or the secret has
+    no payload. Raises
+    :class:`~barbican.common.exception.SecretStoreNotResolved`
+    when the secret has a live payload but zero or multiple catalogue
+    rows match (misconfiguration / removed backend).
+    """
+    if not utils.is_multiple_backends_enabled():
+        return None
+    if not _secret_has_payload(secret_model):
+        return None
+    stores_repo = repos.get_secret_stores_repository()
+    matches = []
+    for store in stores_repo.get_all():
+        try:
+            store_plugin, crypto_plugin = _resolve_plugins_for_store(store)
+        except Exception:
+            LOG.debug('Skipping secret store %s while resolving current '
+                      'store for secret %s', store.id, secret_model.id,
+                      exc_info=True)
+            continue
+        if _secret_is_already_on_target(secret_model, store_plugin,
+                                        crypto_plugin):
+            matches.append(store)
+    if len(matches) == 1:
+        return matches[0]
+    LOG.error(
+        'Secret %s matched %s secret_stores rows while resolving '
+        'computed secret_store_id', secret_model.id, len(matches))
+    raise exception.SecretStoreNotResolved(secret_id=secret_model.id)
+
+
+def rewrap_secret(secret_model, project_model, secret_store_model):
+    """Move a secret payload onto a different secret store.
+
+    Decrypts via the plugin currently associated with ``secret_model``,
+    stores onto the target store, then retires the previous backend
+    object only when it is a different plugin object.
+
+    This is intentionally not ``store_secret()``, which refuses secrets
+    that already have a payload.
+
+    :param secret_model: Secret with an existing stored payload
+    :param project_model: Project that owns the secret
+    :param secret_store_model: Destination ``SecretStores`` row
+    """
+    if not _secret_has_payload(secret_model):
+        raise exception.SecretPayloadNotFound()
+
+    store_plugin, crypto_plugin = _resolve_plugins_for_store(
+        secret_store_model)
+
+    if _secret_is_already_on_target(secret_model, store_plugin,
+                                    crypto_plugin):
+        LOG.debug('Secret %s is already on the requested store',
+                  secret_model.id)
+        return
+
+    current_meta = _get_secret_meta(secret_model)
+    plugin_manager = secret_store.get_manager()
+    retrieve_plugin = plugin_manager.get_plugin_retrieve_delete(
+        current_meta.get('plugin_name'))
+    secret_dto = _get_secret(
+        retrieve_plugin, current_meta, secret_model, project_model)
+
+    old_meta = dict(current_meta)
+    old_datums = list(_active_datums(secret_model))
+    old_datum_ids = {datum.id for datum in old_datums}
+    content_type = (
+        secret_dto.content_type
+        or old_meta.get('content_type')
+        or 'application/octet-stream'
+    )
+
+    new_meta = None
+    rollback_meta = None
+    try:
+        new_meta = _store_secret_using_plugin(
+            store_plugin, secret_dto, secret_model, project_model,
+            crypto_plugin=crypto_plugin)
+        rollback_meta = dict(new_meta) if new_meta else None
+        # Drop the previous mapped collection first. Saving new keys
+        # such as plugin_name into attribute_mapped_collection would
+        # otherwise orphan-delete the live ORM rows, and a later
+        # row.delete() raises InvalidRequestError.
+        secret_meta_repo = repos.get_secret_meta_repository()
+        if secret_model.id:
+            secret_meta_repo.delete_for_secret(secret_model.id)
+        if secret_model.secret_store_metadata:
+            secret_model.secret_store_metadata.clear()
+        _save_secret_metadata_in_repo(
+            secret_model, new_meta, store_plugin, content_type)
+        for datum in old_datums:
+            if not getattr(datum, 'deleted', False):
+                datum.delete()
+    except Exception:
+        LOG.exception('Failed to migrate secret %s to store %s',
+                      secret_model.id, secret_store_model.id)
+        _rollback_failed_migrate(
+            store_plugin, secret_model, rollback_meta, old_datum_ids)
+        raise
+
+    saved_meta = _get_secret_meta(secret_model) or {}
+    if _plugin_object_identity_matches(old_meta, saved_meta):
+        return
+
+    try:
+        retrieve_plugin.delete_secret(old_meta)
+    except Exception:
+        LOG.warning(
+            'Failed to delete old plugin object for secret %s',
+            secret_model.id, exc_info=True)
+
+
 def _store_secret_using_plugin(store_plugin, secret_dto, secret_model,
-                               project_model):
+                               project_model, crypto_plugin=None):
     if isinstance(store_plugin, store_crypto.StoreCryptoAdapterPlugin):
         context = store_crypto.StoreCryptoContext(
             project_model,
-            secret_model=secret_model)
+            secret_model=secret_model,
+            crypto_plugin=crypto_plugin)
         secret_metadata = store_plugin.store_secret(secret_dto, context)
     else:
         secret_metadata = store_plugin.store_secret(secret_dto)
     return secret_metadata
+
+
+def _resolve_plugins_for_store(secret_store_model):
+    store_plugin = secret_store.get_manager().get_plugin_by_name(
+        secret_store_model.store_plugin)
+    crypto_plugin = None
+    if secret_store_model.crypto_plugin:
+        try:
+            crypto_plugin = crypto_mgr.get_manager().get_plugin_by_name(
+                secret_store_model.crypto_plugin)
+        except crypto_base.CryptoPluginNotFound:
+            raise secret_store.SecretStorePluginNotFound(
+                secret_store_model.crypto_plugin)
+    return store_plugin, crypto_plugin
+
+
+def _active_datums(secret_model):
+    if not secret_model or not secret_model.encrypted_data:
+        return []
+    return [
+        datum for datum in secret_model.encrypted_data
+        if not getattr(datum, 'deleted', False)
+    ]
+
+
+def _secret_has_payload(secret_model):
+    if _active_datums(secret_model):
+        return True
+    return bool(_get_secret_meta(secret_model))
+
+
+def _secret_is_already_on_target(secret_model, store_plugin, crypto_plugin):
+    metadata = _get_secret_meta(secret_model)
+    target_name = utils.generate_fullname_for(store_plugin)
+    if metadata.get('plugin_name') != target_name:
+        return False
+    if crypto_plugin is None:
+        return True
+    if not isinstance(store_plugin,
+                      store_crypto.StoreCryptoAdapterPlugin):
+        return True
+    datums = _active_datums(secret_model)
+    if not datums or not datums[0].kek_meta_project:
+        return True
+    return (datums[0].kek_meta_project.plugin_name ==
+            utils.generate_fullname_for(crypto_plugin))
+
+
+def _plugin_object_identity_matches(old_meta, new_meta):
+    """Return True when old/new metadata name the same plugin object."""
+    if not old_meta or not new_meta:
+        return False
+    old_ids = {k: v for k, v in old_meta.items()
+               if k not in _PLUGIN_META_KEYS}
+    new_ids = {k: v for k, v in new_meta.items()
+               if k not in _PLUGIN_META_KEYS}
+    # store_crypto metadata is only plugin_name + content_type.
+    if not old_ids and not new_ids:
+        return True
+    return old_ids == new_ids
+
+
+def _rollback_failed_migrate(store_plugin, secret_model, new_meta,
+                             old_datum_ids):
+    if new_meta:
+        try:
+            store_plugin.delete_secret(new_meta)
+        except Exception:
+            LOG.warning(
+                'Failed to clean up new plugin object for secret %s',
+                secret_model.id, exc_info=True)
+    for datum in _active_datums(secret_model):
+        if datum.id in old_datum_ids:
+            continue
+        try:
+            datum.delete()
+        except Exception:
+            LOG.warning(
+                'Failed to clean up new encrypted datum %s',
+                datum.id, exc_info=True)
 
 
 def _generate_symmetric_key(
@@ -339,14 +546,17 @@ def _save_secret_metadata_in_repo(secret_model, secret_metadata,
                                   store_plugin, content_type):
     """Add secret metadata to a secret."""
 
-    if not secret_metadata:
-        secret_metadata = {}
-
-    secret_metadata['plugin_name'] = utils.generate_fullname_for(store_plugin)
-    secret_metadata['content_type'] = content_type
+    to_save = {
+        key: value for key, value in (secret_metadata or {}).items()
+        if value is not None
+    }
+    to_save['plugin_name'] = utils.generate_fullname_for(store_plugin)
+    to_save['content_type'] = (
+        content_type or 'application/octet-stream'
+    )
 
     secret_meta_repo = repos.get_secret_meta_repository()
-    secret_meta_repo.save(secret_metadata, secret_model)
+    secret_meta_repo.save(to_save, secret_model)
 
 
 def _save_secret_in_repo(secret_model, project_model):

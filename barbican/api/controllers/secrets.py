@@ -12,6 +12,7 @@
 
 from oslo_utils import strutils
 from oslo_utils import timeutils
+from oslo_utils import uuidutils
 import pecan
 from urllib import parse
 
@@ -102,8 +103,18 @@ class SecretController(controllers.ACLMixin):
                 else:
                     # methods cannot be handled at controller level
                     pecan.abort(405)
+        elif sub_resource == 'secret-store':
+            if not versions.is_supported(pecan.request,
+                                         min_version='1.3'):
+                pecan.abort(404)
+            # Spec: PUT /v1/secrets/{id}/secret-store/{secret-store-id}
+            if not remainder or remainder == ('',):
+                pecan.abort(404)
+            store_id = remainder[0]
+            return (SecretMigrateStoreController(self.secret, store_id),
+                    remainder[1:])
         else:
-            # only 'acl' and 'metadata' as sub-resource is supported
+            # only 'acl', 'metadata' and 'secret-store' are supported
             pecan.abort(404)
 
     @pecan.expose(generic=True)
@@ -144,7 +155,8 @@ class SecretController(controllers.ACLMixin):
         if transport_key_id:
             secret_fields['transport_key_id'] = transport_key_id
 
-        return hrefs.convert_to_hrefs(secret_fields)
+        resp = hrefs.convert_to_hrefs(secret_fields)
+        return _add_computed_secret_store_fields(resp, secret)
 
     def _get_transport_key_id_if_needed(self, transport_key_needed, secret):
         if transport_key_needed and transport_key_needed.lower() == 'true':
@@ -288,6 +300,103 @@ class SecretController(controllers.ACLMixin):
                     consumer.id, external_project_id)
             except exception.NotFound:  # nosec
                 pass
+
+
+class SecretMigrateStoreController(controllers.ACLMixin):
+    """Handles PUT /v1/secrets/{id}/secret-store/{ss-id} (microversion 1.3)."""
+
+    def __init__(self, secret, secret_store_id):
+        LOG.debug('=== Creating SecretMigrateStoreController ===')
+        super().__init__()
+        self.secret = secret
+        self.secret_store_id = secret_store_id
+        self.secret_stores_repo = repo.get_secret_stores_repository()
+
+    def get_acl_tuple(self, req, **kwargs):
+        entity, acl = super().get_acl_tuple(req, **kwargs)
+        if acl is None:
+            acl = {}
+            entity = 'secret'
+        preferred_store_id = _preferred_secret_store_id_for_secret(
+            self.secret)
+        acl['secret_store_id'] = self.secret_store_id
+        acl['preferred_secret_store_id'] = preferred_store_id
+        acl['migrate_to_preferred_store'] = (
+            preferred_store_id is not None and
+            self.secret_store_id == preferred_store_id)
+        return entity, acl
+
+    @pecan.expose(generic=True)
+    def index(self, **kwargs):
+        pecan.abort(405)
+
+    @index.when(method='PUT')
+    @utils.allow_all_content_types
+    @controllers.handle_exceptions(u._('Secret store migration'))
+    @controllers.enforce_rbac('secret:migrate_secretstore')
+    def on_put(self, external_project_id, **kwargs):
+        if not utils.is_multiple_backends_enabled():
+            raise exception.MultipleBackendsNotEnabled()
+
+        store_id = self.secret_store_id
+        if not uuidutils.is_uuid_like(store_id):
+            pecan.abort(400, u._('Provided secret store id is invalid.'))
+
+        secret_store = self.secret_stores_repo.get(
+            entity_id=store_id, suppress_exception=True)
+        if not secret_store:
+            pecan.abort(404, u._('Not Found. Secret store not found.'))
+
+        # Use the secret owner, not the token project. Decrypt/delete
+        # already do this after RBAC. rewrap_secret looks up KEKs on
+        # the owning project.
+        owner_project_id = self.secret.project.external_id
+        project = res.get_or_create_project(owner_project_id)
+        plugin.rewrap_secret(self.secret, project, secret_store)
+        pecan.response.status = 204
+        LOG.info('Migrated secret %s for project: %s',
+                 self.secret.id, owner_project_id)
+
+
+def _preferred_secret_store_id_for_secret(secret):
+    """Return preferred (or global-default) store id for the secret project."""
+    if not utils.is_multiple_backends_enabled():
+        return None
+    project = getattr(secret, 'project', None)
+    if project is None:
+        return None
+    project_store_repo = repo.get_project_secret_store_repository()
+    project_store = project_store_repo.get_secret_store_for_project(
+        project.id, None, suppress_exception=True)
+    if project_store is not None:
+        return project_store.secret_store_id
+    try:
+        from barbican.plugin.util import multiple_backends
+        default_store = multiple_backends.get_global_default_secret_store()
+    except Exception:
+        return None
+    return default_store.id if default_store else None
+
+
+def _add_computed_secret_store_fields(resp, secret):
+    """Always add secret_store_id/ref for microversion >= 1.3.
+
+    Values are null when multiple backends are disabled or the secret
+    has no payload. A live payload that cannot be mapped to exactly one
+    catalogue row raises SecretStoreNotResolved (HTTP 500).
+    """
+    if not versions.is_supported(pecan.request, min_version='1.3'):
+        return resp
+    store = None
+    if utils.is_multiple_backends_enabled():
+        store = plugin.resolve_secret_store_for_secret(secret)
+    if store is None:
+        resp['secret_store_id'] = None
+        resp['secret_store_ref'] = None
+        return resp
+    resp['secret_store_id'] = store.id
+    resp['secret_store_ref'] = hrefs.convert_secret_stores_to_href(store.id)
+    return resp
 
 
 class SecretsController(controllers.ACLMixin):
@@ -451,7 +560,8 @@ class SecretsController(controllers.ACLMixin):
                                     'total': total}
         else:
             secrets_resp = [
-                hrefs.convert_to_hrefs(secret_fields(s))
+                _add_computed_secret_store_fields(
+                    hrefs.convert_to_hrefs(secret_fields(s)), s)
                 for s in secrets
             ]
             # Add filtered query_string to pagination link

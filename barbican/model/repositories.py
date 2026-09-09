@@ -835,6 +835,16 @@ class SecretStoreMetadatumRepo(BaseRepo):
         metadata = query.all()
         return {m.key: m.value for m in metadata}
 
+    def delete_for_secret(self, secret_id):
+        """Soft-delete all store metadata rows for a secret."""
+        session = get_session()
+        query = session.query(models.SecretStoreMetadatum)
+        query = query.filter_by(deleted=False)
+        query = query.filter(
+            models.SecretStoreMetadatum.secret_id == secret_id)
+        for metadatum in query.all():
+            metadatum.delete(session=session)
+
     def _do_entity_name(self):
         """Sub-class hook: return entity name, such as for debugging."""
         return "SecretStoreMetadatum"

@@ -15,6 +15,7 @@
 import pecan
 
 from barbican.api import controllers
+from barbican.api.controllers import versions
 from barbican.common import hrefs
 from barbican.common import resources as res
 from barbican.common import utils
@@ -47,8 +48,10 @@ def convert_secret_store_to_response_format(secret_store):
     data['secret_store_plugin'] = data.pop('store_plugin')
     data['secret_store_ref'] = hrefs.convert_secret_stores_to_href(
         data['secret_store_id'])
-    # no need to pass store id as secret_store_ref is returned
-    data.pop('secret_store_id', None)
+    # Microversion 1.3 keeps secret_store_id so clients can call migrate
+    # without parsing the href. Older microversions keep the prior shape.
+    if not versions.is_supported(pecan.request, min_version='1.3'):
+        data.pop('secret_store_id', None)
     return data
 
 
