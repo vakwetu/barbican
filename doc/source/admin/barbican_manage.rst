@@ -86,4 +86,8 @@ Barbican PKCS11/HSM
     key labels in /etc/barbican/barbican.conf and restart barbican server before
     executing this command.
 
+    This rewraps project KEKs on the **same** PKCS#11 HSM after MKEK or HMAC
+    rotation. To move secret payloads onto a different secret store, use
+    :doc:`/cli/barbican-secret-migrate`.
+
 .. _Database Migration: https://docs.openstack.org/barbican/latest/contributor/database_migrations.html

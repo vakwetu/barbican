@@ -5,13 +5,11 @@ Migrating secrets between secret stores
 Barbican can run with more than one secret store plugin (for example
 software crypto, PKCS#11, and KMIP). Changing the global default or a
 project preferred store only affects **new** secrets. Existing payloads
-stay on the store that created them until an administrator migrates
-them.
+stay on the store that created them until they are migrated.
 
-Use :program:`barbican-secret-migrate` (or the equivalent OSC command)
-to move a payload onto another configured store **without** changing the
-secret UUID. Consuming services that already hold the UUID do not need
-to be updated.
+Use the migrate API to move a payload onto another configured store
+**without** changing the secret UUID. Consuming services that already
+hold the UUID do not need to be updated.
 
 This is not the same as PKCS#11 MKEK rotation.
 :command:`barbican-manage hsm rewrap_pkek` rewraps project KEKs after
@@ -27,6 +25,7 @@ example:
 * Moving project secrets from a central HSM onto a project-dedicated
   HSM or KMIP server.
 * Moving a subset of secrets from software crypto onto PKCS#11.
+* Draining one backend so it can be removed.
 
 Recreate (store a new secret and retarget consumers) when you cannot
 enable multiple backends, or when the secret has no payload
@@ -43,37 +42,45 @@ Prerequisites
 * The destination store listed by ``GET /v1/secret-stores``.
   See :doc:`/api/reference/store_backends`.
 
-The migrate API does not persist a ``secret_store_id`` on the secret
-row. After a successful migrate, the payload is stored only on the
-destination plugin. Secret metadata GET (microversion 1.3) always
-returns computed ``secret_store_id`` / ``secret_store_ref`` (``null``
-when multiple backends are disabled or the secret has no payload).
-A live payload that cannot be mapped to exactly one catalogue store
-is an error (HTTP 500).
-
 Which tool to use
 =================
 
-OSC (one secret)
-----------------
+OSC (one secret, tenant or operator)
+------------------------------------
 
-Project administrators can migrate a single secret::
+Project members and project administrators can migrate a single
+secret::
 
   $ openstack secret migrate \
       http://controller:9311/v1/secrets/<secret-uuid> \
       --secret-store <store-uuid>
 
-This requires python-barbicanclient with microversion 1.3
-support.
+Members may migrate only onto the **project preferred** store (or the
+global default when the project has no preferred store). Migrating to
+any other backend returns HTTP **403**. Project **admins** may target
+any configured store.
 
-Operator command (one, a list, or a project)
---------------------------------------------
+This requires python-barbicanclient with microversion 1.3 support.
 
-:program:`barbican-secret-migrate` is installed with Barbican. It calls
-the same HTTP API, continues after per-secret failures, and never
-prints payloads. Use it for bulk work on the controller. CLI flags,
-examples, and exit codes are documented alongside the command in a
-follow-on change.
+Operator command (one project, or one backend)
+----------------------------------------------
+
+:program:`barbican-secret-migrate` runs on the Barbican API node. It
+reads ``barbican.conf``, queries the database for the secrets to
+move, then calls the same HTTP API with a Keystone token rescoped to
+each secret's owning project.
+
+Use it to:
+
+* migrate every payload secret in a specified Keystone project
+* migrate every payload secret currently on a specified backend
+  (all projects)
+
+It continues after per-secret failures and never prints payloads.
+The operator user must be able to get a project-scoped ``admin``
+token for each owner project (typically domain-inherited admin).
+CLI flags, examples, and exit codes are in
+:doc:`/cli/barbican-secret-migrate`.
 
 API
 ---
@@ -85,6 +92,14 @@ Microversion 1.3::
 
 The request body is empty. Success is ``204 No Content``. See
 :doc:`/api/microversion_history`.
+
+The migrate API does not persist a ``secret_store_id`` on the secret
+row. After a successful migrate, the payload is stored only on the
+destination plugin. Secret metadata GET (microversion 1.3) always
+returns computed ``secret_store_id`` / ``secret_store_ref`` (``null``
+when multiple backends are disabled or the secret has no payload).
+A live payload that cannot be mapped to exactly one catalogue store
+is an error (HTTP 500).
 
 Failure handling
 ================
@@ -103,6 +118,8 @@ Failure handling
 See also
 ========
 
+* :doc:`/cli/barbican-secret-migrate`
 * :doc:`/admin/barbican_manage`
 * :doc:`/configuration/plugin_backends`
 * :doc:`/api/reference/store_backends`
+
