@@ -427,3 +427,55 @@ class WhenTestingProjectSecretStoreRepo(database_utils.RepositoryTestCase):
 
         count = self.proj_store_repo.get_count_by_secret_store(s_store1.id)
         self.assertEqual(2, count)
+
+
+class WhenTestingDomainSecretStoreRepo(database_utils.RepositoryTestCase):
+
+    def setUp(self):
+        super(WhenTestingDomainSecretStoreRepo, self).setUp()
+        self.s_stores_repo = repositories.get_secret_stores_repository()
+        self.domain_store_repo = (
+            repositories.get_domain_secret_store_repository())
+        self.default_secret_store = self._create_secret_store(
+            "PKCS11 HSM", "store_crypto", "p11_crypto", True)
+
+    def _create_secret_store(self, name, store_plugin, crypto_plugin=None,
+                             global_default=None):
+        session = self.s_stores_repo.get_session()
+        model = models.SecretStores(name=name,
+                                    store_plugin=store_plugin,
+                                    crypto_plugin=crypto_plugin,
+                                    global_default=global_default)
+        entity = self.s_stores_repo.create_from(model, session=session)
+        entity.save(session=session)
+        session.commit()
+        return entity
+
+    def test_create_or_update_and_get_for_domain(self):
+        domain_id = uuidutils.generate_uuid(dashed=False)
+        created = self.domain_store_repo.create_or_update_for_domain(
+            domain_id, self.default_secret_store.id)
+        entity = self.domain_store_repo.get_secret_store_for_domain(
+            domain_id)
+        self.assertEqual(created.id, entity.id)
+        self.assertEqual(domain_id, entity.domain_id)
+        self.assertEqual(self.default_secret_store.id,
+                         entity.secret_store_id)
+
+        other = self._create_secret_store(
+            "KMIP", "kmip_plugin", None, False)
+        updated = self.domain_store_repo.create_or_update_for_domain(
+            domain_id, other.id)
+        self.assertEqual(created.id, updated.id)
+        self.assertEqual(other.id, updated.secret_store_id)
+
+    def test_has_any_and_count(self):
+        self.assertFalse(self.domain_store_repo.has_any())
+        domain_id = uuidutils.generate_uuid(dashed=False)
+        self.domain_store_repo.create_or_update_for_domain(
+            domain_id, self.default_secret_store.id)
+        self.assertTrue(self.domain_store_repo.has_any())
+        self.assertEqual(
+            1,
+            self.domain_store_repo.get_count_by_secret_store(
+                self.default_secret_store.id))

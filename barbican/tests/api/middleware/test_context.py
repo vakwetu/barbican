@@ -14,6 +14,8 @@
 # limitations under the License.
 from unittest import mock
 
+from webob import exc as webob_exc
+
 from barbican.api.middleware import context
 from barbican.tests import utils
 
@@ -60,3 +62,82 @@ class TestUnauthenticatedContextMiddleware(utils.BaseTestCase):
                 domain_id=None,
                 user_domain_id=None
             )
+
+
+class TestContextMiddleware(utils.BaseTestCase):
+
+    def setUp(self):
+        super(TestContextMiddleware, self).setUp()
+        self.app = mock.MagicMock()
+        self.middleware = context.ContextMiddleware(self.app)
+
+    def _request(self, path, project_id=None, domain_id=None):
+        req = mock.MagicMock()
+        req.headers = {'X-Identity-Status': 'Confirmed'}
+        req.path = path
+        req.path_info = path
+        req.environ = {}
+        ctx = mock.MagicMock()
+        ctx.project_id = project_id
+        ctx.domain_id = domain_id
+        ctx.roles = ['admin']
+        return req, ctx
+
+    def test_project_scoped_token_is_allowed(self):
+        req, ctx = self._request('/v1/secrets', project_id='proj')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_allowed_on_secret_stores(self):
+        req, ctx = self._request(
+            '/v1/secret-stores/preferred', domain_id='dom')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_allowed_on_version_root(self):
+        req, ctx = self._request('/', domain_id='dom')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_allowed_on_v1_document(self):
+        req, ctx = self._request('/v1/', domain_id='dom')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_allowed_on_proxied_v1(self):
+        req, ctx = self._request('/key-manager/v1', domain_id='dom')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_allowed_when_path_info_empty(self):
+        req, ctx = self._request('/key-manager', domain_id='dom')
+        req.path_info = ''
+        req.path = '/key-manager'
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.middleware.process_request(req)
+        self.assertIs(req.context, ctx)
+
+    def test_domain_scoped_token_rejected_on_secrets(self):
+        req, ctx = self._request('/v1/secrets', domain_id='dom')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.assertRaises(webob_exc.HTTPUnauthorized,
+                              self.middleware.process_request, req)
+
+    def test_unscoped_token_is_unauthorized(self):
+        req, ctx = self._request('/v1/secret-stores')
+        with mock.patch('barbican.context.RequestContext.from_environ',
+                        return_value=ctx):
+            self.assertRaises(webob_exc.HTTPUnauthorized,
+                              self.middleware.process_request, req)

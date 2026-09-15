@@ -128,6 +128,7 @@ def sync_secret_stores(secretstore_manager, crypto_manager=None):
 
     secret_stores_repo = db_repos.get_secret_stores_repository()
     proj_store_repo = db_repos.get_project_secret_store_repository()
+    domain_store_repo = db_repos.get_domain_secret_store_repository()
     if crypto_manager is None:
         crypto_manager = cm.get_manager()
 
@@ -185,7 +186,11 @@ def sync_secret_stores(secretstore_manager, crypto_manager=None):
         # configuration, so try to remove them provided there is no project
         # is using it as preferred secret store.
         for db_store in db_stores:
-            if proj_store_repo.get_count_by_secret_store(db_store.id) == 0:
+            project_count = proj_store_repo.get_count_by_secret_store(
+                db_store.id)
+            domain_count = domain_store_repo.get_count_by_secret_store(
+                db_store.id)
+            if project_count == 0 and domain_count == 0:
                 secret_stores_repo.delete_entity_by_id(db_store.id, None)
             else:
                 raise exception.MultipleStorePluginStillInUse(db_store.name)
@@ -203,6 +208,67 @@ def get_global_default_secret_store():
             default_ss = secret_store
             break
     return default_ss
+
+
+def resolve_project_domain_id(internal_project_id):
+    """Return Keystone domain id for a Barbican project, caching on the row."""
+    project_repo = db_repos.get_project_repository()
+    project = project_repo.get(internal_project_id, suppress_exception=True)
+    if project is None:
+        return None
+    if project.domain_id:
+        return project.domain_id
+
+    domain_id = _domain_id_from_request_for_project(project.external_id)
+    if not domain_id:
+        from barbican.common import identity
+        domain_id = identity.fetch_project_domain_id(project.external_id)
+    if domain_id:
+        if project.domain_id and project.domain_id != domain_id:
+            LOG.warning(
+                'Project %s domain_id changed from %s to %s',
+                project.external_id, project.domain_id, domain_id)
+        project.domain_id = domain_id
+        project.save()
+    return domain_id
+
+
+def _domain_id_from_request_for_project(external_id):
+    try:
+        import pecan
+        ctx = pecan.request.environ.get('barbican.context')
+    except Exception:
+        return None
+    if not ctx:
+        return None
+    if ctx.project_id == external_id:
+        return getattr(ctx, 'project_domain_id', None)
+    return None
+
+
+def select_secret_store_for_project(project_id):
+    """Three-tier lookup: project pin, domain mapping, global default.
+
+    :raises exception.DomainPreferredStoreUnresolved: when domain mappings
+            exist and the project's domain cannot be resolved.
+    """
+    proj_store_repo = db_repos.get_project_secret_store_repository()
+    plugin_store = proj_store_repo.get_secret_store_for_project(
+        project_id, None, suppress_exception=True)
+    if plugin_store:
+        return plugin_store.secret_store
+
+    domain_repo = db_repos.get_domain_secret_store_repository()
+    if domain_repo.has_any():
+        domain_id = resolve_project_domain_id(project_id)
+        if not domain_id:
+            raise exception.DomainPreferredStoreUnresolved()
+        domain_store = domain_repo.get_secret_store_for_domain(
+            domain_id, suppress_exception=True)
+        if domain_store:
+            return domain_store.secret_store
+
+    return get_global_default_secret_store()
 
 
 def get_applicable_crypto_plugins(manager, project_id, existing_plugin_name):
@@ -265,20 +331,35 @@ def _get_applicable_plugins_for_type(manager, project_id, existing_plugin_name,
     plugins = []
     plugin_dict = {ext.name: ext.obj for ext in manager.extensions if ext.obj}
     if utils.is_multiple_backends_enabled() and existing_plugin_name is None:
-        proj_store_repo = db_repos.get_project_secret_store_repository()
-        plugin_store = proj_store_repo.get_secret_store_for_project(
-            project_id, None, suppress_exception=True)
+        secret_store_data = None
+        if project_id:
+            proj_store_repo = db_repos.get_project_secret_store_repository()
+            plugin_store = proj_store_repo.get_secret_store_for_project(
+                project_id, None, suppress_exception=True)
+            if plugin_store:
+                secret_store_data = (
+                    plugin_store.secret_store.to_dict_fields())
+            else:
+                domain_repo = (
+                    db_repos.get_domain_secret_store_repository())
+                if domain_repo.has_any():
+                    domain_id = resolve_project_domain_id(project_id)
+                    if not domain_id:
+                        raise exception.DomainPreferredStoreUnresolved()
+                    domain_store = domain_repo.get_secret_store_for_domain(
+                        domain_id, suppress_exception=True)
+                    if domain_store:
+                        secret_store_data = (
+                            domain_store.secret_store.to_dict_fields())
 
-        # If project specific store is not set, then use global default one.
-        if not plugin_store:
+        # If project/domain store is not set, then use global default.
+        if secret_store_data is None:
             if manager.global_default_store_dict is None:
                 # Need to cache data as dict instead of db object to be usable
                 # across various request sqlalchemy sessions
                 store_dict = get_global_default_secret_store().to_dict_fields()
                 manager.global_default_store_dict = store_dict
             secret_store_data = manager.global_default_store_dict
-        else:
-            secret_store_data = plugin_store.secret_store.to_dict_fields()
 
         applicable_plugin_name = secret_store_data[plugin_type_field]
         if applicable_plugin_name in plugin_dict:

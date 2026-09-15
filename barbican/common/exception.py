@@ -427,3 +427,17 @@ class MultipleBackendsNotEnabled(BarbicanHTTPException):
     message = u._("Multiple secret store backends are not enabled.")
     client_message = message
     status_code = 400
+
+
+class DomainPreferredStoreUnresolved(BarbicanHTTPException):
+    """Raised when domain mappings exist but the project domain is unknown.
+
+    Fail-closed: do not silently store on global_default.
+    """
+    message = u._(
+        "Could not resolve the Keystone domain for this project while "
+        "domain preferred secret stores are configured.")
+    client_message = u._(
+        "Could not resolve the preferred secret store for this "
+        "project's domain. Retry later.")
+    status_code = 503

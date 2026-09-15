@@ -138,7 +138,7 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
         self.resp = mock.MagicMock()
 
     def _generate_req(self, roles=None, accept=None, content_type=None,
-                      user_id=None, project_id=None):
+                      user_id=None, project_id=None, domain_id=None):
         """Generate a fake HTTP request with security context added to it."""
         req = mock.MagicMock()
         req.get_param.return_value = None
@@ -146,6 +146,7 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
         kwargs = {
             'user_id': user_id,
             'project_id': project_id,
+            'domain_id': domain_id,
             'roles': roles or [],
             'policy_enforcer': self.policy_enforcer,
         }
@@ -186,7 +187,8 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
         return exc.HTTPServerError(detail='Read Error')
 
     def _assert_pass_rbac(self, roles, method_under_test, accept=None,
-                          content_type=None, user_id=None, project_id=None):
+                          content_type=None, user_id=None, project_id=None,
+                          domain_id=None):
         """Assert that RBAC authorization rules passed for the specified roles.
 
         :param roles: List of roles to check, one at a time
@@ -199,7 +201,8 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
                                           accept=accept,
                                           content_type=content_type,
                                           user_id=user_id,
-                                          project_id=project_id)
+                                          project_id=project_id,
+                                          domain_id=domain_id)
 
             # Force an exception early past the RBAC passing.
             type(self.req).body = mock.PropertyMock(side_effect=IOError)
@@ -209,7 +212,8 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
             self._assert_post_rbac_exception(exception, role)
 
     def _assert_fail_rbac(self, roles, method_under_test, accept=None,
-                          content_type=None, user_id=None, project_id=None):
+                          content_type=None, user_id=None, project_id=None,
+                          domain_id=None):
         """Assert that RBAC rules failed for one of the specified roles.
 
         :param roles: List of roles to check, one at a time
@@ -222,7 +226,8 @@ class BaseTestCase(utils.BaseTestCase, utils.MockModelRepositoryMixin):
                                           accept=accept,
                                           content_type=content_type,
                                           user_id=user_id,
-                                          project_id=project_id)
+                                          project_id=project_id,
+                                          domain_id=domain_id)
 
             exception = self.assertRaises(exc.HTTPForbidden, method_under_test)
             self.assertEqual(403, exception.status_int)
@@ -1243,17 +1248,20 @@ class WhenTestingSecretStoresResource(BaseTestCase):
     def test_should_pass_get_all_secret_stores(self):
         self._assert_pass_rbac(
             ['reader'],
-            self._invoke_on_get)
+            self._invoke_on_get,
+            project_id=self.external_project_id)
 
     def test_should_pass_get_global_default(self):
         self._assert_pass_rbac(
             ['reader'],
-            self._invoke_get_global_default)
+            self._invoke_get_global_default,
+            project_id=self.external_project_id)
 
     def test_should_pass_get_preferred(self):
         self._assert_pass_rbac(
             ['reader'],
-            self._invoke_get_preferred)
+            self._invoke_get_preferred,
+            project_id=self.external_project_id)
 
     def _invoke_on_get(self):
         self.resource.on_get(self.req, self.resp)
@@ -1305,7 +1313,8 @@ class WhenTestingSecretStoreResource(BaseTestCase):
     def test_should_pass_get_a_secret_store(self):
         self._assert_pass_rbac(
             ['reader'],
-            self._invoke_on_get)
+            self._invoke_on_get,
+            project_id=self.external_project_id)
 
     def _invoke_on_get(self):
         self.resource.on_get(self.req, self.resp)
@@ -1340,15 +1349,76 @@ class WhenTestingPreferredSecretStoreResource(BaseTestCase):
 
     def test_should_pass_set_preferred_secret_store(self):
         self._assert_pass_rbac(['admin'],
-                               self._invoke_on_post)
+                               self._invoke_on_post,
+                               project_id=self.external_project_id)
 
     def test_should_raise_set_preferred_secret_store(self):
         self._assert_fail_rbac(
             [None, 'member', 'reader'],
-            self._invoke_on_post)
+            self._invoke_on_post,
+            project_id=self.external_project_id)
 
     def _invoke_on_post(self):
         self.resource.on_post(self.req, self.resp)
+
+
+class WhenTestingDomainPreferredSecretStoreResource(BaseTestCase):
+    """RBAC tests for domain-scoped preferred secret store."""
+
+    def setUp(self):
+        super(WhenTestingDomainPreferredSecretStoreResource, self).setUp()
+
+        self.domain_id = '12345domain'
+        self.store_id = '123456SecretStoreId'
+
+        self.moc_enable_patcher = mock.patch(
+            'barbican.common.utils.is_multiple_backends_enabled')
+        enable_check_method = self.moc_enable_patcher.start()
+        enable_check_method.return_value = True
+        self.addCleanup(self.moc_enable_patcher.stop)
+
+        self.domain_repo = mock.MagicMock()
+        fail_method = mock.MagicMock(
+            return_value=None,
+            side_effect=self._generate_get_error())
+        self.domain_repo.create_or_update_for_domain = fail_method
+        self.domain_repo.get_secret_store_for_domain = fail_method
+        self.setup_domain_secret_store_repository_mock(self.domain_repo)
+
+        self.resource = PreferredSecretStoreResource(mock.MagicMock())
+        self.stores_resource = SecretStoresResource()
+
+    def test_should_pass_set_preferred_domain_secret_store(self):
+        self._assert_pass_rbac(
+            ['admin', 'manager'],
+            self._invoke_on_post,
+            domain_id=self.domain_id)
+
+    def test_should_raise_set_preferred_domain_secret_store(self):
+        self._assert_fail_rbac(
+            [None, 'member', 'reader'],
+            self._invoke_on_post,
+            domain_id=self.domain_id)
+
+    def test_should_pass_get_preferred_domain_secret_store(self):
+        self._assert_pass_rbac(
+            ['reader', 'admin', 'manager'],
+            self._invoke_get_preferred,
+            domain_id=self.domain_id)
+
+    def test_should_raise_get_preferred_domain_secret_store(self):
+        self._assert_fail_rbac(
+            [None, 'member'],
+            self._invoke_get_preferred,
+            domain_id=self.domain_id)
+
+    def _invoke_on_post(self):
+        self.resource.on_post(self.req, self.resp)
+
+    def _invoke_get_preferred(self):
+        with mock.patch('pecan.request', self.req):
+            with mock.patch('pecan.response', self.resp):
+                return self.stores_resource.controller.get_preferred()
 
 
 class WhenTestingSecretConsumersResource(BaseTestCase):

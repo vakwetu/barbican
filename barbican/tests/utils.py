@@ -63,12 +63,14 @@ class BarbicanAPIBaseTestCase(oslotest.BaseTestCase):
 
     def _build_context(
         self, project_id, roles=None, user_id=None, is_admin=True,
-        policy_enforcer=None,
+        policy_enforcer=None, domain_id=None, project_domain_id=None,
     ):
         context = barbican.context.RequestContext(
             roles=roles,
             user_id=user_id,
             project_id=project_id,
+            domain_id=domain_id,
+            project_domain_id=project_domain_id,
             is_admin=is_admin
         )
         context.policy_enforcer = policy_enforcer
@@ -359,6 +361,19 @@ class MockModelRepositoryMixin(object):
             repo_factory='get_project_secret_store_repository',
             mock_repo_obj=mock_project_secret_store_repo,
             patcher_obj=self.mock_proj_secret_store_repo_patcher)
+
+    def setup_domain_secret_store_repository_mock(
+            self, mock_domain_secret_store_repo=mock.MagicMock()):
+        """Mocks the domain secret store repository factory function
+
+        :param mock_domain_secret_store_repo: The pre-configured mock
+            domain secret store repo to be returned.
+        """
+        self.mock_domain_secret_store_repo_patcher = None
+        self._setup_repository_mock(
+            repo_factory='get_domain_secret_store_repository',
+            mock_repo_obj=mock_domain_secret_store_repo,
+            patcher_obj=self.mock_domain_secret_store_repo_patcher)
 
     def setup_project_ca_repository_mock(
             self, mock_project_ca_repo=mock.MagicMock()):

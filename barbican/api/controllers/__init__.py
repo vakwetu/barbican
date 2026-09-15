@@ -97,6 +97,37 @@ def enforce_rbac(action_name='default'):
     return rbac_decorator
 
 
+def enforce_token_scope_rbac(project_action, domain_action):
+    """RBAC that branches on project vs domain token scope.
+
+    Injects ``scope`` ('project' or 'domain') and ``scope_id`` as the
+    first two arguments of the guarded method.
+    """
+
+    def rbac_decorator(fn):
+        def enforcer(inst, *args, **kwargs):
+            ctx = _get_barbican_context(pecan.request)
+            if ctx and ctx.project_id:
+                _do_enforce_rbac(inst, pecan.request, project_action,
+                                 ctx, **kwargs)
+                args = list(args)
+                args.insert(0, ctx.project_id)
+                args.insert(0, 'project')
+                return fn(inst, *args, **kwargs)
+            if ctx and getattr(ctx, 'domain_id', None):
+                _do_enforce_rbac(inst, pecan.request, domain_action,
+                                 ctx, **kwargs)
+                args = list(args)
+                args.insert(0, ctx.domain_id)
+                args.insert(0, 'domain')
+                return fn(inst, *args, **kwargs)
+            pecan.abort(401)
+
+        return enforcer
+
+    return rbac_decorator
+
+
 def handle_exceptions(operation_name=u._('System')):
     """Decorator handling generic exceptions from REST methods."""
 

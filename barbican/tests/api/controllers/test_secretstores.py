@@ -392,3 +392,137 @@ class WhenTestingProjectSecretStore(utils.BarbicanAPIBaseTestCase,
                             format(store_id), expect_errors=True)
 
         self.assertEqual(405, resp.status_int)
+
+
+class WhenTestingDomainSecretStore(utils.BarbicanAPIBaseTestCase,
+                                   SecretStoresMixin):
+
+    def setUp(self):
+        super(WhenTestingDomainSecretStore, self).setUp()
+        self.secret_store_repo = repos.get_secret_stores_repository()
+        self.domain_store_repo = repos.get_domain_secret_store_repository()
+        self.domain_id = uuidutils.generate_uuid(dashed=False)
+
+    def _domain_context(self, roles=None):
+        return self._build_context(
+            project_id=None,
+            domain_id=self.domain_id,
+            roles=roles or ['admin'],
+            is_admin=True)
+
+    def _create_domain_store(self, domain_id, secret_store_id):
+        session = self.domain_store_repo.get_session()
+        model = models.DomainSecretStore(domain_id, secret_store_id)
+        entity = self.domain_store_repo.create_from(model, session)
+        entity.save(session=session)
+        return entity
+
+    def test_set_and_get_domain_preferred_secret_store(self):
+        self._init_multiple_backends()
+        stores = self.secret_store_repo.get_all()
+        store_id = stores[0].id
+
+        self.app.extra_environ = {
+            'barbican.context': self._domain_context()
+        }
+        resp = self.app.post(
+            '/secret-stores/{0}/preferred'.format(store_id),
+            expect_errors=False)
+        self.assertEqual(204, resp.status_int)
+
+        resp = self.app.get('/secret-stores/preferred')
+        self.assertEqual(200, resp.status_int)
+        self.assertIn(store_id, resp.json['secret_store_ref'])
+
+        mapping = self.domain_store_repo.get_secret_store_for_domain(
+            self.domain_id)
+        self.assertEqual(store_id, mapping.secret_store_id)
+
+    def test_domain_preferred_is_idempotent_and_can_switch_store(self):
+        self._init_multiple_backends()
+        stores = self.secret_store_repo.get_all()
+        store_ids = [store.id for store in stores]
+        self.app.extra_environ = {
+            'barbican.context': self._domain_context()
+        }
+        resp = self.app.post(
+            '/secret-stores/{0}/preferred'.format(store_ids[0]),
+            expect_errors=False)
+        self.assertEqual(204, resp.status_int)
+        resp = self.app.post(
+            '/secret-stores/{0}/preferred'.format(store_ids[1]),
+            expect_errors=False)
+        self.assertEqual(204, resp.status_int)
+        resp = self.app.get('/secret-stores/preferred')
+        self.assertIn(store_ids[1], resp.json['secret_store_ref'])
+
+    def test_unset_domain_preferred_secret_store(self):
+        self._init_multiple_backends()
+        store_id = self.secret_store_repo.get_all()[0].id
+        self.app.extra_environ = {
+            'barbican.context': self._domain_context()
+        }
+        self.app.post('/secret-stores/{0}/preferred'.format(store_id))
+        resp = self.app.delete(
+            '/secret-stores/{0}/preferred'.format(store_id))
+        self.assertEqual(204, resp.status_int)
+        resp = self.app.get('/secret-stores/preferred', expect_errors=True)
+        self.assertEqual(404, resp.status_int)
+
+    def test_unset_domain_preferred_when_not_found(self):
+        self._init_multiple_backends()
+        store_id = self.secret_store_repo.get_all()[0].id
+        self.app.extra_environ = {
+            'barbican.context': self._domain_context()
+        }
+        resp = self.app.delete(
+            '/secret-stores/{0}/preferred'.format(store_id),
+            expect_errors=True)
+        self.assertEqual(404, resp.status_int)
+
+    def test_project_get_preferred_does_not_inherit_domain_mapping(self):
+        self._init_multiple_backends()
+        store_id = self.secret_store_repo.get_all()[0].id
+        self._create_domain_store(self.domain_id, store_id)
+
+        proj_external_id = uuidutils.generate_uuid(dashed=False)
+        self.app.extra_environ = {
+            'barbican.context': self._build_context(proj_external_id)
+        }
+        resp = self.app.get('/secret-stores/preferred', expect_errors=True)
+        self.assertEqual(404, resp.status_int)
+
+    def test_domain_list_secret_stores(self):
+        self._init_multiple_backends()
+        self.app.extra_environ = {
+            'barbican.context': self._domain_context(roles=['manager'])
+        }
+        resp = self.app.get('/secret-stores', expect_errors=False)
+        self.assertEqual(200, resp.status_int)
+        self.assertEqual(3, len(resp.json.get('secret_stores')))
+
+    def test_new_secret_uses_domain_preferred_store(self):
+        from barbican.tests.api.controllers import test_secrets
+
+        self._init_multiple_backends(global_default_index=0)
+        stores = self.secret_store_repo.get_all()
+        simple = None
+        for store in stores:
+            if store.crypto_plugin == 'simple_crypto':
+                simple = store
+                break
+        self.assertIsNotNone(simple)
+        simple_id = simple.id
+        self._create_domain_store(self.domain_id, simple_id)
+
+        proj_ext = uuidutils.generate_uuid(dashed=False)
+        self.app.extra_environ = {
+            'barbican.context': self._build_context(
+                proj_ext, project_domain_id=self.domain_id)
+        }
+        utils.set_version(self.app, '1.3')
+        resp, secret_uuid = test_secrets.create_secret(
+            self.app, payload='payload', content_type='text/plain')
+        self.assertEqual(201, resp.status_int)
+        get_resp = self.app.get('/secrets/' + secret_uuid)
+        self.assertEqual(simple_id, get_resp.json.get('secret_store_id'))

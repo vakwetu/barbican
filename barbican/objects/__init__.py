@@ -17,6 +17,7 @@ from barbican.objects import container
 from barbican.objects import container_acl
 from barbican.objects import container_consumer_meta
 from barbican.objects import container_secret
+from barbican.objects import domain_secret_store
 from barbican.objects import encrypted_datum
 from barbican.objects import kekdatum
 from barbican.objects import order
@@ -40,6 +41,7 @@ Container = container.Container
 ContainerACL = container_acl.ContainerACL
 ContainerConsumerMetadatum = container_consumer_meta.ContainerConsumerMetadatum
 ContainerSecret = container_secret.ContainerSecret
+DomainSecretStore = domain_secret_store.DomainSecretStore
 EncryptedDatum = encrypted_datum.EncryptedDatum
 Order = order.Order
 OrderBarbicanMetadatum = order_barbican_metadatum.OrderBarbicanMetadatum
@@ -64,6 +66,7 @@ __all__ = (
     ContainerACL,
     ContainerConsumerMetadatum,
     ContainerSecret,
+    DomainSecretStore,
     EncryptedDatum,
     Order,
     OrderBarbicanMetadatum,

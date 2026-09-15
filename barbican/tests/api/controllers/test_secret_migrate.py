@@ -269,17 +269,15 @@ class WhenTestingPreferredSecretStoreId(utils.BaseTestCase):
     def test_returns_project_preferred_store_id(self):
         secret = mock.MagicMock()
         secret.project.id = 'proj-id'
-        project_store = mock.MagicMock()
-        project_store.secret_store_id = 'preferred-uuid'
-        proj_repo = mock.MagicMock()
-        proj_repo.get_secret_store_for_project.return_value = project_store
+        store = mock.MagicMock()
+        store.id = 'preferred-uuid'
         with mock.patch(
                 'barbican.common.utils.is_multiple_backends_enabled',
                 autospec=True,
                 return_value=True), mock.patch(
-                    'barbican.api.controllers.secrets.repo.'
-                    'get_project_secret_store_repository',
-                    return_value=proj_repo):
+                    'barbican.plugin.util.multiple_backends.'
+                    'select_secret_store_for_project',
+                    return_value=store):
             store_id = secrets_ctrl._preferred_secret_store_id_for_secret(
                 secret)
         self.assertEqual('preferred-uuid', store_id)
@@ -287,20 +285,15 @@ class WhenTestingPreferredSecretStoreId(utils.BaseTestCase):
     def test_falls_back_to_global_default_store_id(self):
         secret = mock.MagicMock()
         secret.project.id = 'proj-id'
-        proj_repo = mock.MagicMock()
-        proj_repo.get_secret_store_for_project.return_value = None
         default_store = mock.MagicMock()
         default_store.id = 'global-default-uuid'
         with mock.patch(
                 'barbican.common.utils.is_multiple_backends_enabled',
                 autospec=True,
                 return_value=True), mock.patch(
-                    'barbican.api.controllers.secrets.repo.'
-                    'get_project_secret_store_repository',
-                    return_value=proj_repo), mock.patch(
-                        'barbican.plugin.util.multiple_backends.'
-                        'get_global_default_secret_store',
-                        return_value=default_store):
+                    'barbican.plugin.util.multiple_backends.'
+                    'select_secret_store_for_project',
+                    return_value=default_store):
             store_id = secrets_ctrl._preferred_secret_store_id_for_secret(
                 secret)
         self.assertEqual('global-default-uuid', store_id)
@@ -308,18 +301,13 @@ class WhenTestingPreferredSecretStoreId(utils.BaseTestCase):
     def test_returns_none_without_preferred_or_global_default(self):
         secret = mock.MagicMock()
         secret.project.id = 'proj-id'
-        proj_repo = mock.MagicMock()
-        proj_repo.get_secret_store_for_project.return_value = None
         with mock.patch(
                 'barbican.common.utils.is_multiple_backends_enabled',
                 autospec=True,
                 return_value=True), mock.patch(
-                    'barbican.api.controllers.secrets.repo.'
-                    'get_project_secret_store_repository',
-                    return_value=proj_repo), mock.patch(
-                        'barbican.plugin.util.multiple_backends.'
-                        'get_global_default_secret_store',
-                        return_value=None):
+                    'barbican.plugin.util.multiple_backends.'
+                    'select_secret_store_for_project',
+                    return_value=None):
             store_id = secrets_ctrl._preferred_secret_store_id_for_secret(
                 secret)
         self.assertIsNone(store_id)

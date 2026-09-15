@@ -31,8 +31,11 @@ def _secret_store_not_found():
     pecan.abort(404, u._('Not Found. Secret store not found.'))
 
 
-def _preferred_secret_store_not_found():
+def _preferred_secret_store_not_found(scope='project'):
     """Throw exception indicating preferred secret store not found."""
+    if scope == 'domain':
+        pecan.abort(404, u._('Not Found. No preferred secret store defined '
+                             'for this domain.'))
     pecan.abort(404, u._('Not Found. No preferred secret store defined for '
                          'this project.'))
 
@@ -70,13 +73,26 @@ class PreferredSecretStoreController(controllers.ACLMixin):
 
     @index.when(method='DELETE', template='json')
     @controllers.handle_exceptions(u._('Removing preferred secret store'))
-    @controllers.enforce_rbac('secretstore_preferred:delete')
-    def on_delete(self, external_project_id, **kw):
-        LOG.debug('Start: Remove project preferred secret-store for store'
-                  ' id %s', self.secret_store.id)
+    @controllers.enforce_token_scope_rbac(
+        'secretstore_preferred:delete',
+        'secretstore_preferred_domain:delete')
+    def on_delete(self, scope, scope_id, **kw):
+        LOG.debug('Start: Remove preferred secret-store for store id %s '
+                  'scope %s', self.secret_store.id, scope)
 
-        project = res.get_or_create_project(external_project_id)
+        if scope == 'domain':
+            domain_repo = repo.get_domain_secret_store_repository()
+            domain_store = domain_repo.get_secret_store_for_domain(
+                scope_id, suppress_exception=True)
+            if domain_store is None:
+                _preferred_secret_store_not_found('domain')
+            domain_repo.delete_entity_by_id(
+                entity_id=domain_store.id,
+                external_project_id=None)
+            pecan.response.status = 204
+            return
 
+        project = res.get_or_create_project(scope_id)
         project_store = self.proj_store_repo.get_secret_store_for_project(
             project.id, None, suppress_exception=True)
         if project_store is None:
@@ -84,21 +100,28 @@ class PreferredSecretStoreController(controllers.ACLMixin):
 
         self.proj_store_repo.delete_entity_by_id(
             entity_id=project_store.id,
-            external_project_id=external_project_id)
+            external_project_id=scope_id)
         pecan.response.status = 204
 
     @index.when(method='POST', template='json')
     @controllers.handle_exceptions(u._('Setting preferred secret store'))
-    @controllers.enforce_rbac('secretstore_preferred:post')
-    def on_post(self, external_project_id, **kwargs):
-        LOG.debug('Start: Set project preferred secret-store for store '
-                  'id %s', self.secret_store.id)
+    @controllers.enforce_token_scope_rbac(
+        'secretstore_preferred:post',
+        'secretstore_preferred_domain:post')
+    def on_post(self, scope, scope_id, **kwargs):
+        LOG.debug('Start: Set preferred secret-store for store id %s '
+                  'scope %s', self.secret_store.id, scope)
 
-        project = res.get_or_create_project(external_project_id)
+        if scope == 'domain':
+            domain_repo = repo.get_domain_secret_store_repository()
+            domain_repo.create_or_update_for_domain(
+                scope_id, self.secret_store.id)
+            pecan.response.status = 204
+            return
 
-        self.proj_store_repo.create_or_update_for_project(project.id,
-                                                          self.secret_store.id)
-
+        project = res.get_or_create_project(scope_id)
+        self.proj_store_repo.create_or_update_for_project(
+            project.id, self.secret_store.id)
         pecan.response.status = 204
 
 
@@ -123,8 +146,9 @@ class SecretStoreController(controllers.ACLMixin):
 
     @index.when(method='GET', template='json')
     @controllers.handle_exceptions(u._('Secret store retrieval'))
-    @controllers.enforce_rbac('secretstore:get')
-    def on_get(self, external_project_id):
+    @controllers.enforce_token_scope_rbac(
+        'secretstore:get', 'secretstore:get')
+    def on_get(self, scope, scope_id):
         LOG.debug("== Getting secret store for %s", self.secret_store.id)
         return convert_secret_store_to_response_format(self.secret_store)
 
@@ -164,14 +188,16 @@ class SecretStoresController(controllers.ACLMixin):
 
     @index.when(method='GET', template='json')
     @controllers.handle_exceptions(u._('List available secret stores'))
-    @controllers.enforce_rbac('secretstores:get')
-    def on_get(self, external_project_id, **kw):
+    @controllers.enforce_token_scope_rbac(
+        'secretstores:get', 'secretstores:get')
+    def on_get(self, scope, scope_id, **kw):
         LOG.debug('Start SecretStoresController on_get: listing secret '
                   'stores')
         if not utils.is_multiple_backends_enabled():
             _multiple_backends_not_enabled()
 
-        res.get_or_create_project(external_project_id)
+        if scope == 'project':
+            res.get_or_create_project(scope_id)
 
         secret_stores = self.secret_stores_repo.get_all()
 
@@ -186,29 +212,43 @@ class SecretStoresController(controllers.ACLMixin):
 
     @pecan.expose(generic=True, template='json')
     @controllers.handle_exceptions(u._('Retrieve global default secret store'))
-    @controllers.enforce_rbac('secretstores:get_global_default')
-    def get_global_default(self, external_project_id, **kw):
+    @controllers.enforce_token_scope_rbac(
+        'secretstores:get_global_default',
+        'secretstores:get_global_default')
+    def get_global_default(self, scope, scope_id, **kw):
         LOG.debug('Start secret-stores get global default secret store')
 
         if not utils.is_multiple_backends_enabled():
             _multiple_backends_not_enabled()
 
-        res.get_or_create_project(external_project_id)
+        if scope == 'project':
+            res.get_or_create_project(scope_id)
 
         store = multiple_backends.get_global_default_secret_store()
 
         return convert_secret_store_to_response_format(store)
 
     @pecan.expose(generic=True, template='json')
-    @controllers.handle_exceptions(u._('Retrieve project preferred store'))
-    @controllers.enforce_rbac('secretstores:get_preferred')
-    def get_preferred(self, external_project_id, **kw):
+    @controllers.handle_exceptions(u._('Retrieve preferred secret store'))
+    @controllers.enforce_token_scope_rbac(
+        'secretstores:get_preferred',
+        'secretstore_preferred_domain:get')
+    def get_preferred(self, scope, scope_id, **kw):
         LOG.debug('Start secret-stores get preferred secret store')
 
         if not utils.is_multiple_backends_enabled():
             _multiple_backends_not_enabled()
 
-        project = res.get_or_create_project(external_project_id)
+        if scope == 'domain':
+            domain_repo = repo.get_domain_secret_store_repository()
+            domain_store = domain_repo.get_secret_store_for_domain(
+                scope_id, suppress_exception=True)
+            if domain_store is None:
+                _preferred_secret_store_not_found('domain')
+            return convert_secret_store_to_response_format(
+                domain_store.secret_store)
+
+        project = res.get_or_create_project(scope_id)
 
         project_store = self.proj_store_repo.get_secret_store_for_project(
             project.id, None, suppress_exception=True)

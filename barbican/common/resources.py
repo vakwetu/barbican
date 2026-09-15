@@ -31,14 +31,17 @@ def get_or_create_global_preferred_project():
     return get_or_create_project(GLOBAL_PREFERRED_PROJECT_ID)
 
 
-def get_or_create_project(project_id):
+def get_or_create_project(project_id, domain_id=None):
     """Returns project with matching project_id.
 
     Creates it if it does not exist.
     :param project_id: The external-to-Barbican ID for this project.
-    :param project_repo: Project repository.
+    :param domain_id: Optional Keystone domain UUID to cache on the row.
     :return: Project model instance
     """
+    if not domain_id:
+        domain_id = _domain_id_from_current_request()
+
     project_repo = repositories.get_project_repository()
     project = project_repo.find_by_external_project_id(project_id,
                                                        suppress_exception=True)
@@ -46,6 +49,7 @@ def get_or_create_project(project_id):
         LOG.debug('Creating project for %s', project_id)
         project = models.Project()
         project.external_id = project_id
+        project.domain_id = domain_id
         project.status = models.States.ACTIVE
         try:
             project_repo.create_from(project)
@@ -54,5 +58,33 @@ def get_or_create_project(project_id):
             project = project_repo.find_by_external_project_id(
                 project_id,
                 suppress_exception=False)
+            _maybe_set_project_domain_id(project, domain_id)
+    else:
+        _maybe_set_project_domain_id(project, domain_id)
 
     return project
+
+
+def _maybe_set_project_domain_id(project, domain_id):
+    if not project or not domain_id:
+        return
+    if project.domain_id == domain_id:
+        return
+    if project.domain_id and project.domain_id != domain_id:
+        LOG.warning(
+            'Project %s domain_id changed from %s to %s',
+            project.external_id, project.domain_id, domain_id)
+    project.domain_id = domain_id
+    project.save()
+
+
+def _domain_id_from_current_request():
+    try:
+        import pecan
+        req = pecan.request
+        ctx = req.environ.get('barbican.context')
+    except Exception:
+        return None
+    if ctx is None:
+        return None
+    return getattr(ctx, 'project_domain_id', None)

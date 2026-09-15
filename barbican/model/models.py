@@ -270,6 +270,7 @@ class Project(BASE, SoftDeleteMixIn, ModelBase):
     __tablename__ = 'projects'
 
     external_id = sa.Column(sa.String(255), unique=True)
+    domain_id = sa.Column(sa.String(64), nullable=True, index=True)
 
     orders = orm.relationship('Order', back_populates='project')
     secrets = orm.relationship('Secret', back_populates='project')
@@ -293,7 +294,8 @@ class Project(BASE, SoftDeleteMixIn, ModelBase):
 
     def _do_extra_dict_fields(self):
         """Sub-class hook method: return dict of fields."""
-        return {'external_id': self.external_id}
+        return {'external_id': self.external_id,
+                'domain_id': self.domain_id}
 
 
 class Secret(BASE, SoftDeleteMixIn, ModelBase):
@@ -1572,6 +1574,9 @@ class SecretStores(BASE, ModelBase):
     project_store = orm.relationship(
         'ProjectSecretStore',
         back_populates='secret_store')
+    domain_store = orm.relationship(
+        'DomainSecretStore',
+        back_populates='secret_store')
 
     __table_args__ = (
         sa.UniqueConstraint(
@@ -1663,6 +1668,55 @@ class ProjectSecretStore(BASE, ModelBase):
         """Sub-class hook method: return dict of fields."""
         return {'secret_store_id': self.secret_store_id,
                 'project_id': self.project_id}
+
+
+class DomainSecretStore(BASE, ModelBase):
+    """Stores secret store used for new secrets in a Keystone domain.
+
+    DomainSecretStores deletes are NOT soft-deletes.
+    """
+
+    __tablename__ = 'domain_secret_store'
+
+    secret_store_id = sa.Column(
+        sa.String(36),
+        sa.ForeignKey('secret_stores.id'),
+        index=True,
+        nullable=False)
+    domain_id = sa.Column(
+        sa.String(64),
+        index=True,
+        nullable=False)
+
+    secret_store = orm.relationship(
+        'SecretStores',
+        back_populates='domain_store')
+
+    __table_args__ = (
+        sa.UniqueConstraint(
+            'domain_id', name='_domain_secret_store_domain_uc'),
+    )
+
+    def __init__(self, domain_id=None, secret_store_id=None, check_exc=True):
+        """Creates domain secret store mapping entity."""
+        super(DomainSecretStore, self).__init__()
+
+        msg = u._("Must supply non-None {0} argument for DomainSecretStore "
+                  "entry.")
+
+        if not domain_id and check_exc:
+            raise exception.MissingArgumentError(msg.format("domain_id"))
+        self.domain_id = domain_id
+        if not secret_store_id and check_exc:
+            raise exception.MissingArgumentError(msg.format("secret_store_id"))
+        self.secret_store_id = secret_store_id
+
+        self.status = States.ACTIVE
+
+    def _do_extra_dict_fields(self):
+        """Sub-class hook method: return dict of fields."""
+        return {'secret_store_id': self.secret_store_id,
+                'domain_id': self.domain_id}
 
 
 class SecretConsumerMetadatum(BASE, SoftDeleteMixIn, ModelBase):

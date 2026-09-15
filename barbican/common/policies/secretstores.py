@@ -56,8 +56,9 @@ deprecated_secretstore_get = policy.DeprecatedRule(
 rules = [
     policy.DocumentedRuleDefault(
         name='secretstores:get',
-        check_str='True:%(enforce_new_defaults)s and role:reader',
-        scope_types=['project'],
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:reader or role:admin or role:manager)',
+        scope_types=['project', 'domain'],
         description='Get list of available secret store backends.',
         operations=[
             {
@@ -69,8 +70,9 @@ rules = [
     ),
     policy.DocumentedRuleDefault(
         name='secretstores:get_global_default',
-        check_str='True:%(enforce_new_defaults)s and role:reader',
-        scope_types=['project'],
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:reader or role:admin or role:manager)',
+        scope_types=['project', 'domain'],
         description='Get a reference to the secret store that is used as ' +
                     'default secret store backend for the deployment.',
         operations=[
@@ -124,9 +126,52 @@ rules = [
         deprecated_rule=deprecated_secretstores_preferred_delete
     ),
     policy.DocumentedRuleDefault(
+        name='secretstore_preferred_domain:post',
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:admin or role:manager)',
+        scope_types=['domain'],
+        description='Set a secret store backend to be preferred store ' +
+                    'backend for their Keystone domain.',
+        operations=[
+            {
+                'path': '/v1/secret-stores/{ss-id}/preferred',
+                'method': 'POST'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
+        name='secretstore_preferred_domain:delete',
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:admin or role:manager)',
+        scope_types=['domain'],
+        description='Remove preferred secret store backend setting for ' +
+                    'their Keystone domain.',
+        operations=[
+            {
+                'path': '/v1/secret-stores/{ss-id}/preferred',
+                'method': 'DELETE'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
+        name='secretstore_preferred_domain:get',
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:reader or role:admin or role:manager)',
+        scope_types=['domain'],
+        description='Get a reference to the preferred secret store if ' +
+                    'assigned previously for their Keystone domain.',
+        operations=[
+            {
+                'path': '/v1/secret-stores/preferred',
+                'method': 'GET'
+            }
+        ]
+    ),
+    policy.DocumentedRuleDefault(
         name='secretstore:get',
-        check_str='True:%(enforce_new_defaults)s and role:reader',
-        scope_types=['project'],
+        check_str='True:%(enforce_new_defaults)s and '
+                  '(role:reader or role:admin or role:manager)',
+        scope_types=['project', 'domain'],
         description='Get details of secret store by its ID.',
         operations=[
             {

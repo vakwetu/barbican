@@ -25,6 +25,7 @@ class Project(base.BarbicanObject, base.BarbicanPersistentObject,
 
     fields = {
         'external_id': fields.StringField(nullable=True, default=None),
+        'domain_id': fields.StringField(nullable=True, default=None),
     }
 
     db_model = models.Project

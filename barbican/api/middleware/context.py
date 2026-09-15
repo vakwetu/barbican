@@ -80,13 +80,46 @@ class ContextMiddleware(BaseContextMiddleware):
     def _get_authenticated_context(self, req):
         ctx = barbican.context.RequestContext.from_environ(req.environ)
 
-        if ctx.project_id is None:
-            LOG.debug("X_PROJECT_ID not found in request")
+        if ctx.project_id is None and not getattr(ctx, 'domain_id', None):
+            LOG.debug("X_PROJECT_ID and X_DOMAIN_ID not found in request")
+            raise webob.exc.HTTPUnauthorized()
+
+        if (ctx.project_id is None and
+                not _is_domain_scope_allowed_path(req)):
+            LOG.debug("Domain-scoped token rejected for path %s",
+                      getattr(req, 'path', None))
             raise webob.exc.HTTPUnauthorized()
 
         ctx.is_admin = CONF.admin_role.strip().lower() in ctx.roles
 
         return ctx
+
+
+def _is_domain_scope_allowed_path(req):
+    """True if a domain-scoped token may call this URL.
+
+    Domain tokens may use secret-store APIs. They may also GET the
+    unversioned and v1 version documents so clients can negotiate a
+    microversion before calling preferred. Other resource trees stay
+    project-scoped.
+    """
+    candidates = []
+    for attr in ('path_info', 'path'):
+        raw = getattr(req, attr, None)
+        if raw is not None:
+            candidates.append(raw)
+    if not candidates:
+        return True
+    return any(_path_allows_domain_scope(raw) for raw in candidates)
+
+
+def _path_allows_domain_scope(raw):
+    if '/secret-stores' in raw:
+        return True
+    segments = [s for s in raw.split('?', 1)[0].split('/') if s]
+    if segments and segments[0] == 'key-manager':
+        segments = segments[1:]
+    return segments in ([], ['v1'])
 
 
 class UnauthenticatedContextMiddleware(BaseContextMiddleware):

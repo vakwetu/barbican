@@ -569,3 +569,106 @@ class TestPluginsGenerateStoreAPIMultipleBackend(
                                                 project_id=project4.id)
         self.assertIsInstance(plugin_found,
                               dataset['default_store_class'])
+
+    def test_domain_preferred_used_when_no_project_pin(self):
+        store_plugins = ['store_crypto', 'kmip_plugin', 'store_crypto']
+        crypto_plugins = ['simple_crypto', '', 'p11_crypto']
+        self.init_via_conf_file(store_plugins, crypto_plugins, enabled=True)
+        simple_crypto.CONF.simple_crypto_plugin.kek = [
+            "dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg="]
+        with mock.patch('barbican.plugin.crypto.p11_crypto.P11CryptoPlugin.'
+                        '_create_pkcs11'), \
+                mock.patch('kmip.pie.client.ProxyKmipClient'):
+            manager = secret_store.SecretStorePluginManager()
+
+        kmip_store = self._get_secret_store_entry('kmip_plugin', None)
+        domain_id = uuidutils.generate_uuid(dashed=False)
+        domain_repo = repositories.get_domain_secret_store_repository()
+        domain_repo.create_or_update_for_domain(domain_id, kmip_store.id)
+
+        project = self._create_project()
+        project.domain_id = domain_id
+        project.save()
+
+        key_spec = secret_store.KeySpec(secret_store.KeyAlgorithm.AES, 128)
+        plugin_found = manager.get_plugin_store(
+            key_spec, project_id=project.id)
+        self.assertIsInstance(plugin_found, kss.KMIPSecretStore)
+
+    def test_project_pin_overrides_domain_mapping(self):
+        store_plugins = ['store_crypto', 'kmip_plugin', 'store_crypto']
+        crypto_plugins = ['simple_crypto', '', 'p11_crypto']
+        self.init_via_conf_file(store_plugins, crypto_plugins, enabled=True)
+        simple_crypto.CONF.simple_crypto_plugin.kek = [
+            "dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg="]
+        with mock.patch('barbican.plugin.crypto.p11_crypto.P11CryptoPlugin.'
+                        '_create_pkcs11'), \
+                mock.patch('kmip.pie.client.ProxyKmipClient'):
+            manager = secret_store.SecretStorePluginManager()
+
+        kmip_store = self._get_secret_store_entry('kmip_plugin', None)
+        db_store = self._get_secret_store_entry('store_crypto',
+                                                'simple_crypto')
+        domain_id = uuidutils.generate_uuid(dashed=False)
+        domain_repo = repositories.get_domain_secret_store_repository()
+        domain_repo.create_or_update_for_domain(domain_id, kmip_store.id)
+
+        project = self._create_project()
+        project.domain_id = domain_id
+        project.save()
+        self._create_project_store(project.id, db_store.id)
+
+        key_spec = secret_store.KeySpec(secret_store.KeyAlgorithm.AES, 128)
+        plugin_found = manager.get_plugin_store(
+            key_spec, project_id=project.id)
+        self.assertIsInstance(plugin_found,
+                              store_crypto.StoreCryptoAdapterPlugin)
+
+    def test_fail_closed_when_domain_unresolved_and_mappings_exist(self):
+        store_plugins = ['store_crypto', 'kmip_plugin', 'store_crypto']
+        crypto_plugins = ['simple_crypto', '', 'p11_crypto']
+        self.init_via_conf_file(store_plugins, crypto_plugins, enabled=True)
+        simple_crypto.CONF.simple_crypto_plugin.kek = [
+            "dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg="]
+        with mock.patch('barbican.plugin.crypto.p11_crypto.P11CryptoPlugin.'
+                        '_create_pkcs11'), \
+                mock.patch('kmip.pie.client.ProxyKmipClient'):
+            manager = secret_store.SecretStorePluginManager()
+
+        kmip_store = self._get_secret_store_entry('kmip_plugin', None)
+        domain_repo = repositories.get_domain_secret_store_repository()
+        domain_repo.create_or_update_for_domain(
+            uuidutils.generate_uuid(dashed=False), kmip_store.id)
+
+        project = self._create_project()
+        self.assertIsNone(project.domain_id)
+        key_spec = secret_store.KeySpec(secret_store.KeyAlgorithm.AES, 128)
+        with mock.patch(
+                'barbican.common.identity.fetch_project_domain_id',
+                autospec=True, return_value=None):
+            self.assertRaises(
+                exception.DomainPreferredStoreUnresolved,
+                manager.get_plugin_store,
+                key_spec, project_id=project.id)
+
+    def test_no_keystone_call_when_no_domain_mappings(self):
+        store_plugins = ['store_crypto', 'kmip_plugin', 'store_crypto']
+        crypto_plugins = ['simple_crypto', '', 'p11_crypto']
+        self.init_via_conf_file(store_plugins, crypto_plugins, enabled=True)
+        simple_crypto.CONF.simple_crypto_plugin.kek = [
+            "dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg="]
+        with mock.patch('barbican.plugin.crypto.p11_crypto.P11CryptoPlugin.'
+                        '_create_pkcs11'), \
+                mock.patch('kmip.pie.client.ProxyKmipClient'):
+            manager = secret_store.SecretStorePluginManager()
+
+        project = self._create_project()
+        key_spec = secret_store.KeySpec(secret_store.KeyAlgorithm.AES, 128)
+        with mock.patch(
+                'barbican.common.identity.fetch_project_domain_id',
+                autospec=True) as fetch:
+            plugin_found = manager.get_plugin_store(
+                key_spec, project_id=project.id)
+            fetch.assert_not_called()
+        self.assertIsInstance(plugin_found,
+                              store_crypto.StoreCryptoAdapterPlugin)

@@ -747,6 +747,39 @@ class WhenCreatingNewProjectSecretStore(utils.BaseTestCase):
                          project_ss.to_dict_fields()['status'])
 
 
+class WhenCreatingNewDomainSecretStore(utils.BaseTestCase):
+    def test_new_domain_secret_store(self):
+        domain_id = 'domain_123456'
+        secret_store_id = 'ss_123456'
+        domain_ss = models.DomainSecretStore(domain_id, secret_store_id)
+        self.assertEqual(domain_id, domain_ss.domain_id)
+        self.assertEqual(secret_store_id, domain_ss.secret_store_id)
+        self.assertEqual(models.States.ACTIVE, domain_ss.status)
+
+    def test_should_throw_exception_missing_domain_id(self):
+        self.assertRaises(exception.MissingArgumentError,
+                          models.DomainSecretStore, None, "ss_123456")
+        self.assertRaises(exception.MissingArgumentError,
+                          models.DomainSecretStore, "", "ss_123456")
+
+    def test_should_throw_exception_missing_secret_store_id(self):
+        self.assertRaises(exception.MissingArgumentError,
+                          models.DomainSecretStore, "domain_123456", None)
+        self.assertRaises(exception.MissingArgumentError,
+                          models.DomainSecretStore, "domain_123456", "")
+
+    def test_domain_secret_store_check_to_dict_fields(self):
+        domain_id = 'domain_123456'
+        secret_store_id = 'ss_7689012'
+        domain_ss = models.DomainSecretStore(domain_id, secret_store_id)
+        self.assertEqual(domain_id,
+                         domain_ss.to_dict_fields()['domain_id'])
+        self.assertEqual(secret_store_id,
+                         domain_ss.to_dict_fields()['secret_store_id'])
+        self.assertEqual(models.States.ACTIVE,
+                         domain_ss.to_dict_fields()['status'])
+
+
 class WhenCreatingNewSecretConsumer(utils.BaseTestCase):
     def setUp(self):
         super(WhenCreatingNewSecretConsumer, self).setUp()

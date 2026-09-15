@@ -365,17 +365,14 @@ def _preferred_secret_store_id_for_secret(secret):
     project = getattr(secret, 'project', None)
     if project is None:
         return None
-    project_store_repo = repo.get_project_secret_store_repository()
-    project_store = project_store_repo.get_secret_store_for_project(
-        project.id, None, suppress_exception=True)
-    if project_store is not None:
-        return project_store.secret_store_id
     try:
         from barbican.plugin.util import multiple_backends
-        default_store = multiple_backends.get_global_default_secret_store()
+        store = multiple_backends.select_secret_store_for_project(project.id)
+    except exception.DomainPreferredStoreUnresolved:
+        raise
     except Exception:
         return None
-    return default_store.id if default_store else None
+    return store.id if store else None
 
 
 def _add_computed_secret_store_fields(resp, secret):

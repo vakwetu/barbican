@@ -75,6 +75,7 @@ _SECRET_REPOSITORY = None
 _TRANSPORT_KEY_REPOSITORY = None
 _SECRET_STORES_REPOSITORY = None
 _PROJECT_SECRET_STORE_REPOSITORY = None
+_DOMAIN_SECRET_STORE_REPOSITORY = None
 _SECRET_CONSUMER_REPOSITORY = None
 
 
@@ -2429,6 +2430,71 @@ class ProjectSecretStoreRepo(BaseRepo):
             project_id=project_id)
 
 
+class DomainSecretStoreRepo(BaseRepo):
+    """Repository for the DomainSecretStore entity.
+
+    DomainSecretStore entries are not soft delete. So there is no
+    need to have deleted=False filter in queries.
+    """
+
+    def get_secret_store_for_domain(self, domain_id,
+                                    suppress_exception=False, session=None):
+        """Returns preferred secret store for a domain if set."""
+        session = self.get_session(session)
+        query = session.query(models.DomainSecretStore).filter_by(
+            domain_id=domain_id)
+        try:
+            entity = query.one()
+        except sa_orm.exc.NoResultFound:
+            LOG.info("No preferred secret store found for domain = %s",
+                     domain_id)
+            entity = None
+            if not suppress_exception:
+                _raise_entity_not_found(self._do_entity_name(), domain_id)
+        return entity
+
+    def create_or_update_for_domain(self, domain_id, secret_store_id,
+                                    session=None):
+        """Create or update preferred secret store for a domain."""
+        session = self.get_session(session)
+        try:
+            entity = self.get_secret_store_for_domain(
+                domain_id, session=session)
+        except exception.NotFound:
+            entity = self.create_from(
+                models.DomainSecretStore(domain_id, secret_store_id),
+                session=session)
+        else:
+            entity.secret_store_id = secret_store_id
+            entity.save(session)
+        return entity
+
+    def get_count_by_secret_store(self, secret_store_id, session=None):
+        """Gets count of domains mapped to a given secret store."""
+        session = self.get_session(session)
+        query = session.query(models.DomainSecretStore).filter_by(
+            secret_store_id=secret_store_id)
+        return query.count()
+
+    def has_any(self, session=None):
+        """True if any domain preferred mapping exists."""
+        session = self.get_session(session)
+        return session.query(models.DomainSecretStore).count() > 0
+
+    def _do_entity_name(self):
+        """Sub-class hook: return entity name, such as for debugging."""
+        return "DomainSecretStore"
+
+    def _do_build_get_query(self, entity_id, external_project_id, session):
+        """Sub-class hook: build a retrieve query."""
+        return session.query(models.DomainSecretStore).filter_by(
+            id=entity_id)
+
+    def _do_validate(self, values):
+        """Sub-class hook: validate values."""
+        pass
+
+
 class SecretConsumerRepo(BaseRepo):
     """Repository for the SecretConsumer entity."""
 
@@ -2731,6 +2797,13 @@ def get_project_secret_store_repository():
     global _PROJECT_SECRET_STORE_REPOSITORY
     return _get_repository(_PROJECT_SECRET_STORE_REPOSITORY,
                            ProjectSecretStoreRepo)
+
+
+def get_domain_secret_store_repository():
+    """Returns a singleton Domain Secret Store repository instance."""
+    global _DOMAIN_SECRET_STORE_REPOSITORY
+    return _get_repository(_DOMAIN_SECRET_STORE_REPOSITORY,
+                           DomainSecretStoreRepo)
 
 
 def get_secret_consumer_repository():
